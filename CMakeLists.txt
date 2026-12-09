@@ -134,6 +134,19 @@ if (EXISTS "${GLSLANG_EXECUTABLE}")
         )
         list(APPEND SHADER_OUTPUTS "${SHADER_OUTPUT}")
     endforeach ()
+    # OIT 变体：同一份 mesh.frag 用 -DVKE_OIT=1 编译成双颜色附件版本。
+    set(OIT_SHADER_SOURCE "${SHADER_SOURCE_DIR}/mesh.frag")
+    set(OIT_SHADER_OUTPUT "${SHADER_OUTPUT_DIR}/mesh_oit.frag.spv")
+    add_custom_command(
+        OUTPUT "${OIT_SHADER_OUTPUT}"
+        COMMAND "${GLSLANG_EXECUTABLE}" -V --target-env vulkan1.0
+                -I"${SHADER_SOURCE_DIR}" -DVKE_OIT=1
+                "${OIT_SHADER_SOURCE}" -o "${OIT_SHADER_OUTPUT}"
+        DEPENDS "${OIT_SHADER_SOURCE}" ${SHADER_INCLUDES}
+        COMMENT "Compiling shader mesh.frag (OIT variant)"
+        VERBATIM
+    )
+    list(APPEND SHADER_OUTPUTS "${OIT_SHADER_OUTPUT}")
     add_custom_target(shaders ALL DEPENDS ${SHADER_OUTPUTS})
     add_dependencies(vkengine shaders)
 else ()

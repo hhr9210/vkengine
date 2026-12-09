@@ -31,6 +31,15 @@ public:
         std::vector<VkDeviceMemory> depthMemories;
         std::vector<VkImageView> depthViews;
         std::vector<VkFramebuffer> sceneFramebuffers;
+        // OIT 附件：累积颜色矩（RGBA16F）与透射率（RGBA16F，仅用 r 通道）。
+        // 仅在 1x 采样时创建，MSAA 下回退距离排序混合。
+        std::vector<VkImage> oitAccumImages;
+        std::vector<VkDeviceMemory> oitAccumMemories;
+        std::vector<VkImageView> oitAccumViews;
+        std::vector<VkImage> oitRevealImages;
+        std::vector<VkDeviceMemory> oitRevealMemories;
+        std::vector<VkImageView> oitRevealViews;
+        std::vector<VkFramebuffer> oitFramebuffers;
         // MSAA 开启时深度无法采样，绑定 1x1 占位深度保证描述符合法。
         GpuTexture dummyDepthTexture;
     };
@@ -43,6 +52,10 @@ public:
     void RecordGBuffer(Renderer& renderer, const FrameContext& context);
     // 延迟通道 C：在已光照的 HDR 上叠加透明物体（深度测试但不写入）。
     void RecordOverlay(Renderer& renderer, const FrameContext& context);
+    // 加权混合 OIT：透明物体累积到独立附件后全屏合成到 HDR。
+    void RecordOit(Renderer& renderer, const FrameContext& context);
+    // 当前帧槽是否可用 OIT（需要 1x 采样、管线与附件/描述符就绪）。
+    bool OitActive(const Renderer& renderer, uint32_t frameIndex) const;
     // 平面反射：用镜像相机把不透明场景再渲染一遍到半分辨率反射纹理。
     void RecordReflection(Renderer& renderer, const FrameContext& context);
 

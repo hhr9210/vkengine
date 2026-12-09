@@ -191,6 +191,10 @@ void EditorUI::DrawRenderSettings(Renderer& renderer) {
         if (settings.deferred) {
             ImGui::TextDisabled("不透明走 G-Buffer，透明前向叠加；延迟模式强制关闭 MSAA");
         }
+        ImGui::Checkbox("Order-Independent Transparency", &settings.oit);
+        if (settings.oit && !settings.deferred && settings.msaa) {
+            ImGui::TextDisabled("MSAA 开启时回退距离排序混合；关闭 MSAA 后启用 WBOIT");
+        }
         if (settings.deferred) {
             ImGui::BeginDisabled();
         }

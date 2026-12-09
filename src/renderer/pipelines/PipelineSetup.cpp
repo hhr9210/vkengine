@@ -280,6 +280,22 @@ bool Renderer::CreateDescriptorSetLayouts() {
         VKE_VK_CHECK(vk::vkCreateDescriptorSetLayout(m_context.Device(), &createInfo, nullptr,
                                                      &m_decalSetLayout));
     }
+    {
+        // OIT 合成：0 累积颜色矩 / 1 透射率，均为 subpass input。
+        VkDescriptorSetLayoutBinding bindings[2]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            bindings[i].binding = i;
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+
+        VkDescriptorSetLayoutCreateInfo createInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        createInfo.bindingCount = 2;
+        createInfo.pBindings = bindings;
+        VKE_VK_CHECK(vk::vkCreateDescriptorSetLayout(m_context.Device(), &createInfo, nullptr,
+                                                     &m_oitSetLayout));
+    }
     return true;
 }
 
@@ -429,6 +445,15 @@ bool Renderer::CreatePipelineLayouts() {
         VKE_VK_CHECK(vk::vkCreatePipelineLayout(m_context.Device(), &createInfo, nullptr,
                                                 &m_deferredPipelineLayout));
     }
+    {
+        // OIT 合成：只有输入附件描述符集，无推入常量。
+        VkDescriptorSetLayout layouts[1] = {m_oitSetLayout};
+        VkPipelineLayoutCreateInfo createInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        createInfo.setLayoutCount = 1;
+        createInfo.pSetLayouts = layouts;
+        VKE_VK_CHECK(vk::vkCreatePipelineLayout(m_context.Device(), &createInfo, nullptr,
+                                                &m_oitPipelineLayout));
+    }
     return true;
 }
 
@@ -440,7 +465,7 @@ bool Renderer::CreateGraphicsPipeline(const char* vertexShader, const char* frag
                                       uint32_t attributeCount, bool depthTest, bool depthWrite, bool cullBack,
                                       bool wireframe, bool depthBias, bool alphaBlend, VkPipeline* outPipeline,
                                       bool additiveBlend, uint32_t colorAttachmentCount,
-                                      VkPrimitiveTopology topology) {
+                                      VkPrimitiveTopology topology, bool oitBlend, uint32_t subpass) {
     const std::filesystem::path shaderDir = m_assetDir / "shaders";
 
     std::vector<char> vertexCode;
@@ -531,8 +556,23 @@ bool Renderer::CreateGraphicsPipeline(const char* vertexShader, const char* frag
     VkPipelineColorBlendAttachmentState* blendAttachment = &blendAttachments[0];
     blendAttachment->colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                      VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    blendAttachment->blendEnable = (alphaBlend || additiveBlend) ? VK_TRUE : VK_FALSE;
-    if (additiveBlend) {
+    blendAttachment->blendEnable = (alphaBlend || additiveBlend || oitBlend) ? VK_TRUE : VK_FALSE;
+    if (oitBlend) {
+        // WBOIT 累积：attachment 0 颜色矩逐片元相加，attachment 1 透射率相乘。
+        blendAttachment->srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        blendAttachment->dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        blendAttachment->colorBlendOp = VK_BLEND_OP_ADD;
+        blendAttachment->srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        blendAttachment->dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        blendAttachment->alphaBlendOp = VK_BLEND_OP_ADD;
+        blendAttachments[1] = blendAttachments[0];
+        // 透射率：dst = dst * (1 - src)，多次透明叠加得到 Π(1-α)。
+        blendAttachments[1].srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+        blendAttachments[1].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+        blendAttachments[1].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        blendAttachments[1].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+        colorAttachmentCount = 2;
+    } else if (additiveBlend) {
         // 叠加混合：用于 Bloom 上采样逐级累加。
         blendAttachment->srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
         blendAttachment->dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -548,8 +588,8 @@ bool Renderer::CreateGraphicsPipeline(const char* vertexShader, const char* frag
         blendAttachment->dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blendAttachment->alphaBlendOp = VK_BLEND_OP_ADD;
     }
-    // G-Buffer 等多颜色附件管线复用同一份混合状态。
-    for (uint32_t i = 1; i < colorAttachmentCount; ++i) {
+    // G-Buffer 等多颜色附件管线复用同一份混合状态（OIT 前两个附件已单独设置）。
+    for (uint32_t i = oitBlend ? 2u : 1u; i < colorAttachmentCount; ++i) {
         blendAttachments[i] = blendAttachments[0];
     }
     VkPipelineColorBlendStateCreateInfo colorBlend{
@@ -575,7 +615,7 @@ bool Renderer::CreateGraphicsPipeline(const char* vertexShader, const char* frag
     pipelineInfo.pDynamicState = &dynamicState;
     pipelineInfo.layout = layout;
     pipelineInfo.renderPass = renderPass;
-    pipelineInfo.subpass = 0;
+    pipelineInfo.subpass = subpass;
 
     const VkResult result = vk::vkCreateGraphicsPipelines(m_context.Device(), m_pipelineCache, 1,
                                                           &pipelineInfo, nullptr, outPipeline);
@@ -741,6 +781,20 @@ bool Renderer::CreatePipelines() {
                                 m_deferredOverlayRenderPass, VK_SAMPLE_COUNT_1_BIT, &binding,
                                 attributes, 4, true, false, false, false, false, true,
                                 &m_deferredTransparentPipeline)) {
+        return false;
+    }
+
+    // OIT：透明累积（subpass 0，双颜色附件、深度测试不写入）与全屏合成（subpass 1）。
+    if (!CreateGraphicsPipeline("mesh.vert.spv", "mesh_oit.frag.spv", m_meshPipelineLayout,
+                                m_oitRenderPass, VK_SAMPLE_COUNT_1_BIT, &binding, attributes, 4,
+                                true, false, false, false, false, false, &m_oitPipeline, false, 2,
+                                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, 0)) {
+        return false;
+    }
+    if (!CreateGraphicsPipeline("tonemap.vert.spv", "oit_resolve.frag.spv", m_oitPipelineLayout,
+                                m_oitRenderPass, VK_SAMPLE_COUNT_1_BIT, nullptr, nullptr, 0, false,
+                                false, false, false, false, true, &m_oitResolvePipeline, false, 1,
+                                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, 1)) {
         return false;
     }
 
@@ -994,6 +1048,11 @@ void Renderer::DestroyDescriptors() {
         vk::vkDestroyDescriptorPool(device, m_gbufferPool, nullptr);
         m_gbufferPool = VK_NULL_HANDLE;
     }
+    if (m_oitPool != VK_NULL_HANDLE) {
+        vk::vkDestroyDescriptorPool(device, m_oitPool, nullptr);
+        m_oitPool = VK_NULL_HANDLE;
+    }
+    m_oitInputSets.clear();
     m_aaSets.clear();
     m_gbufferSets.clear();
     m_shadowInstanceSets.clear();
@@ -1046,6 +1105,10 @@ void Renderer::DestroyDescriptors() {
         vk::vkDestroyDescriptorSetLayout(device, m_decalSetLayout, nullptr);
         m_decalSetLayout = VK_NULL_HANDLE;
     }
+    if (m_oitSetLayout != VK_NULL_HANDLE) {
+        vk::vkDestroyDescriptorSetLayout(device, m_oitSetLayout, nullptr);
+        m_oitSetLayout = VK_NULL_HANDLE;
+    }
 
     if (m_textureSampler != VK_NULL_HANDLE) {
         vk::vkDestroySampler(device, m_textureSampler, nullptr);
@@ -1096,7 +1159,9 @@ void Renderer::DestroyPipelines(bool destroyLayouts) {
                                &m_decalPipeline,
                                &m_occlusionPipeline,
                                &m_reflectionPipeline,
-                               &m_reflectionSkyPipeline};
+                               &m_reflectionSkyPipeline,
+                               &m_oitPipeline,
+                               &m_oitResolvePipeline};
     for (VkPipeline* pipeline : pipelines) {
         if (*pipeline != VK_NULL_HANDLE) {
             vk::vkDestroyPipeline(device, *pipeline, nullptr);
@@ -1112,7 +1177,8 @@ void Renderer::DestroyPipelines(bool destroyLayouts) {
                                    &m_ssaoPipelineLayout, &m_ssrPipelineLayout, &m_ssgiPipelineLayout,
                                    &m_aaPipelineLayout,
                                    &m_decalPipelineLayout,
-                                   &m_deferredPipelineLayout};
+                                   &m_deferredPipelineLayout,
+                                   &m_oitPipelineLayout};
     for (VkPipelineLayout* layout : layouts) {
         if (*layout != VK_NULL_HANDLE) {
             vk::vkDestroyPipelineLayout(device, *layout, nullptr);

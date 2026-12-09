@@ -207,10 +207,10 @@ bool Renderer::Init(Window& window, const std::filesystem::path& assetDir, bool 
         spotLight.outerConeDeg = 28.0f;
         m_lights.push_back(spotLight);
     }
-    if (!CreateSceneDescriptors() || !CreateBloomDescriptors() || !CreateSsaoDescriptors() ||
-        !CreateSsrDescriptors() || !CreateSsgiDescriptors() || !CreateTonemapDescriptors() ||
-        !CreateAaDescriptors() || !CreateShadowInstanceDescriptors() ||
-        !CreatePlanarReflectionDescriptors()) {
+    if (!CreateSceneDescriptors() || !CreateOitDescriptors() || !CreateBloomDescriptors() ||
+        !CreateSsaoDescriptors() || !CreateSsrDescriptors() || !CreateSsgiDescriptors() ||
+        !CreateTonemapDescriptors() || !CreateAaDescriptors() ||
+        !CreateShadowInstanceDescriptors() || !CreatePlanarReflectionDescriptors()) {
         return false;
     }
     if (!CreateCommandBuffers() || !CreateSyncObjects() || !CreateQueryPool()) {
@@ -1553,6 +1553,7 @@ void Renderer::RecreateViewportResources() {
         !step("SsrDescriptors", CreateSsrDescriptors()) ||
         !step("SsgiDescriptors", CreateSsgiDescriptors()) ||
         !step("PlanarReflectionDescriptors", CreatePlanarReflectionDescriptors()) ||
+        !step("OitDescriptors", CreateOitDescriptors()) ||
         !step("TonemapDescriptors", CreateTonemapDescriptors()) ||
         !step("AaDescriptors", CreateAaDescriptors())) {
         return;
@@ -1605,7 +1606,8 @@ void Renderer::RecreateScenePath() {
 
     // 重建场景附件后，引用 HDR 解决纹理 / 深度的描述符必须同步更新。
     if (!CreateSceneRenderPass() || !CreateSceneResources() ||
-        (m_deferredActive && !CreateDeferredResources()) || !CreatePipelines() ||
+        (m_deferredActive && !CreateDeferredResources()) || !CreateOitDescriptors() ||
+        !CreatePipelines() ||
         !CreateBloomDescriptors() || !CreateSsaoDescriptors() || !CreateSsrDescriptors() ||
         !CreateSsgiDescriptors() || !CreateTonemapDescriptors() || !CreateAaDescriptors()) {
         VKE_ERROR("重建场景渲染资源失败");
@@ -1751,6 +1753,10 @@ void Renderer::Shutdown() {
         if (m_occlusionRenderPass != VK_NULL_HANDLE) {
             vk::vkDestroyRenderPass(device, m_occlusionRenderPass, nullptr);
             m_occlusionRenderPass = VK_NULL_HANDLE;
+        }
+        if (m_oitRenderPass != VK_NULL_HANDLE) {
+            vk::vkDestroyRenderPass(device, m_oitRenderPass, nullptr);
+            m_oitRenderPass = VK_NULL_HANDLE;
         }
     }
 

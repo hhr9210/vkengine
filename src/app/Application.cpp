@@ -70,6 +70,11 @@ bool Application::Init(const AppOptions& options) {
     if (m_options.ssgi) {
         m_renderer.Settings().msaa = false;
     }
+    // OIT 需要可读写的 1x 深度与单采样附件，命令行开启时同步关闭 MSAA。
+    if (m_options.oit) {
+        m_renderer.Settings().oit = true;
+        m_renderer.Settings().msaa = false;
+    }
     if (!m_options.modelPath.empty() && !m_renderer.LoadModelFromFile(m_options.modelPath)) {
         VKE_LOG("命令行模型加载失败，保留默认场景: %s",
                 m_options.modelPath.generic_string().c_str());

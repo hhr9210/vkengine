@@ -39,7 +39,13 @@ layout(set = 0, binding = 14) buffer VtFeedback {
 #include "common/cluster.glsl"
 #include "common/lighting.glsl"
 
+#ifdef VKE_OIT
+// 加权混合 OIT：0 为累积颜色矩，1 为透射率（1-reveal）。
+layout(location = 0) out vec4 outAccum;
+layout(location = 1) out vec4 outReveal;
+#else
 layout(location = 0) out vec4 outColor;
+#endif
 
 // 命中页表时从图集采样，否则回退原贴图并记录缺失页。
 vec4 SampleAlbedoVT(vec2 uv) {
@@ -177,5 +183,15 @@ void main() {
     int debugMode = int(scene.params.z + 0.5);
     color = ApplyDebugView(debugMode, surface, color, material.emissiveFactor.rgb, viewDepth,
                            cascade);
+#ifdef VKE_OIT
+    // WBOIT 权重：alpha 越大、离相机越近，贡献越高；限制上下界避免过亮/过暗。
+    float alpha = albedoSample.a;
+    float weight = clamp(pow(min(1.0, alpha * 10.0) + 0.01, 3.0) * 1e8 *
+                             pow(1.0 - gl_FragCoord.z * 0.9, 3.0),
+                         1e-2, 3.0e3);
+    outAccum = vec4(color * alpha, alpha) * weight;
+    outReveal = vec4(alpha);
+#else
     outColor = vec4(color, albedoSample.a);
+#endif
 }

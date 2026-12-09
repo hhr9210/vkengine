@@ -137,6 +137,9 @@ public:
         bool msaa = true;    // 关闭后使用 1x 采样，显著降低 HDR 带宽
         // 混合延迟：不透明走 G-Buffer + 延迟光照，透明仍前向叠加。开启时强制关闭 MSAA。
         bool deferred = false;
+        // 加权混合 OIT：透明物体不再逐个距离排序，而是累积后统一合成。
+        // 需要 1x 采样，MSAA 开启时自动回退到距离排序。
+        bool oit = false;
 
         // 自动曝光：基于场景平均亮度平滑调整曝光。
         bool autoExposure = true;
@@ -688,6 +691,8 @@ private:
     void DestroyLuminanceResources();
     bool CreateShadowInstanceDescriptors();
     bool CreateSceneResources();
+    // OIT 输入附件描述符（每帧槽一份，引用当前累积 / 透射率纹理）。
+    bool CreateOitDescriptors();
     // 遮挡剔除深度目标与回读缓冲（尺寸随视口）。
     bool CreateOcclusionResources();
     // G-Buffer 纹理 / 三通道帧缓冲 / 光照描述符（仅在延迟模式激活时创建）。
@@ -832,7 +837,8 @@ private:
                                 bool depthTest, bool depthWrite, bool cullBack, bool wireframe, bool depthBias,
                                 bool alphaBlend, VkPipeline* outPipeline, bool additiveBlend = false,
                                 uint32_t colorAttachmentCount = 1,
-                                VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                                VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                                bool oitBlend = false, uint32_t subpass = 0);
     bool BeginSingleTimeCommands(VkCommandBuffer& outCommandBuffer);
     bool EndSingleTimeCommands(VkCommandBuffer commandBuffer);
 
@@ -878,6 +884,8 @@ private:
     VkRenderPass m_deferredOverlayRenderPass = VK_NULL_HANDLE;
     // 平面反射通道：半分辨率 HDR + 深度，结束布局转为可采样。
     VkRenderPass m_reflectionRenderPass = VK_NULL_HANDLE;
+    // 加权混合 OIT：subpass 0 累积透明，subpass 1 合成到 HDR 解决纹理。
+    VkRenderPass m_oitRenderPass = VK_NULL_HANDLE;
     VkPipeline m_reflectionPipeline = VK_NULL_HANDLE;
     // 反射通道的天空盒：镜像相机看到的天空也参与倒影。
     VkPipeline m_reflectionSkyPipeline = VK_NULL_HANDLE;
@@ -886,6 +894,11 @@ private:
     VkPipeline m_decalPipeline = VK_NULL_HANDLE;
     VkPipelineLayout m_decalPipelineLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_decalSetLayout = VK_NULL_HANDLE; // set 2：场景深度
+    // OIT 合成：set 0 为累积 / 透射率两个 subpass input。
+    VkDescriptorSetLayout m_oitSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_oitPool = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> m_oitInputSets;
+    VkPipelineLayout m_oitPipelineLayout = VK_NULL_HANDLE;
     VkDescriptorPool m_decalPool = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> m_decalSets;
     std::vector<VkFramebuffer> m_decalFramebuffers;
@@ -974,6 +987,9 @@ private:
     VkPipeline m_deferredGridPipeline = VK_NULL_HANDLE;
     // 遮挡剔除深度预通道管线（复用网格管线布局，仅写深度）。
     VkPipeline m_occlusionPipeline = VK_NULL_HANDLE;
+    // OIT：透明累积管线与全屏合成管线。
+    VkPipeline m_oitPipeline = VK_NULL_HANDLE;
+    VkPipeline m_oitResolvePipeline = VK_NULL_HANDLE;
 
     std::vector<VkFramebuffer> m_uiFramebuffers;
     VkExtent2D m_viewportExtent{1280, 720};

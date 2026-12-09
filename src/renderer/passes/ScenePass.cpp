@@ -423,9 +423,87 @@ void ScenePass::RecordOcclusionDepth(Renderer& renderer, const FrameContext& con
     renderer.m_occlusionDataValid[frameIndex] = true;
 }
 
+bool ScenePass::OitActive(const Renderer& renderer, uint32_t frameIndex) const {
+    return renderer.m_settings.oit && renderer.m_sampleCount == VK_SAMPLE_COUNT_1_BIT &&
+           renderer.m_oitRenderPass != VK_NULL_HANDLE &&
+           renderer.m_oitPipeline != VK_NULL_HANDLE &&
+           renderer.m_oitResolvePipeline != VK_NULL_HANDLE &&
+           frameIndex < res.oitFramebuffers.size() &&
+           res.oitFramebuffers[frameIndex] != VK_NULL_HANDLE &&
+           frameIndex < renderer.m_oitInputSets.size() &&
+           renderer.m_oitInputSets[frameIndex] != VK_NULL_HANDLE;
+}
+
+void ScenePass::RecordOit(Renderer& renderer, const FrameContext& context) {
+    const uint32_t frameIndex = context.frameIndex;
+    if (!OitActive(renderer, frameIndex)) {
+        return;
+    }
+    const std::vector<TransparentDraw>& draws = m_transparentDraws[frameIndex];
+    if (draws.empty()) {
+        return;
+    }
+
+    const VkCommandBuffer commandBuffer = context.commandBuffer;
+    const VkExtent2D extent = renderer.m_viewportExtent;
+
+    // 累积清 0、透射率清 1（完全透明）；HDR 与深度由渲染通道 LOAD 保留。
+    VkClearValue clearValues[2]{};
+    clearValues[0].color.float32[0] = 0.0f;
+    clearValues[0].color.float32[1] = 0.0f;
+    clearValues[0].color.float32[2] = 0.0f;
+    clearValues[0].color.float32[3] = 0.0f;
+    clearValues[1].color.float32[0] = 1.0f;
+    clearValues[1].color.float32[1] = 1.0f;
+    clearValues[1].color.float32[2] = 1.0f;
+    clearValues[1].color.float32[3] = 1.0f;
+
+    VkViewport viewport{};
+    viewport.width = static_cast<float>(extent.width);
+    viewport.height = static_cast<float>(extent.height);
+    viewport.maxDepth = 1.0f;
+    VkRect2D scissor{};
+    scissor.extent = extent;
+
+    VkRenderPassBeginInfo renderPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    renderPassInfo.renderPass = renderer.m_oitRenderPass;
+    renderPassInfo.framebuffer = res.oitFramebuffers[frameIndex];
+    renderPassInfo.renderArea.extent = extent;
+    renderPassInfo.clearValueCount = 2;
+    renderPassInfo.pClearValues = clearValues;
+
+    vk::vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+    vk::vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+    vk::vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+
+    // subpass 0：累积透明物体，深度测试复用场景深度但不写入。
+    vk::vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                renderer.m_meshPipelineLayout, 0, 1,
+                                &renderer.m_sceneSets[frameIndex], 0, nullptr);
+    vk::vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          renderer.m_oitPipeline);
+    for (const TransparentDraw& draw : draws) {
+        DrawTransparent(renderer, commandBuffer, draw);
+    }
+
+    // subpass 1：全屏合成到 HDR 解决纹理。
+    vk::vkCmdNextSubpass(commandBuffer, VK_SUBPASS_CONTENTS_INLINE);
+    vk::vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          renderer.m_oitResolvePipeline);
+    vk::vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                renderer.m_oitPipelineLayout, 0, 1,
+                                &renderer.m_oitInputSets[frameIndex], 0, nullptr);
+    vk::vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+    ++renderer.m_drawCallCount;
+
+    vk::vkCmdEndRenderPass(commandBuffer);
+}
+
 void ScenePass::Record(Renderer& renderer, const FrameContext& context) {
     const VkCommandBuffer commandBuffer = context.commandBuffer;
     const uint32_t frameIndex = context.frameIndex;
+    // OIT 开启时透明物体改走加权混合通道，不再逐个距离排序绘制。
+    const bool oit = OitActive(renderer, frameIndex) && !renderer.m_settings.wireframe;
 
     PrepareBatches(renderer, *context.camera, frameIndex);
     // 先用本帧可见集合渲染低分辨率深度，供下一帧遮挡测试。
@@ -518,7 +596,8 @@ void ScenePass::Record(Renderer& renderer, const FrameContext& context) {
         }
 
         // Alpha 混合（关闭深度写入）：按相机距离从远到近逐个绘制，保证混合顺序正确。
-        if (!renderer.m_settings.wireframe) {
+        // 开启 OIT 后该列表改由加权混合通道处理。
+        if (!renderer.m_settings.wireframe && !oit) {
             vk::vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                   renderer.m_transparentPipeline);
             for (const TransparentDraw& draw : transparentDraws) {
@@ -526,6 +605,10 @@ void ScenePass::Record(Renderer& renderer, const FrameContext& context) {
             }
         }
         vk::vkCmdEndRenderPass(commandBuffer);
+    }
+
+    if (oit) {
+        RecordOit(renderer, context);
     }
 }
 
@@ -723,6 +806,7 @@ void ScenePass::RecordReflection(Renderer& renderer, const FrameContext& context
 void ScenePass::RecordOverlay(Renderer& renderer, const FrameContext& context) {
     const VkCommandBuffer commandBuffer = context.commandBuffer;
     const uint32_t frameIndex = context.frameIndex;
+    const bool oit = OitActive(renderer, frameIndex) && !renderer.m_settings.wireframe;
 
     const std::vector<TransparentDraw>& transparentDraws = m_transparentDraws[frameIndex];
     if (transparentDraws.empty() && !renderer.m_settings.grid) {
@@ -762,7 +846,7 @@ void ScenePass::RecordOverlay(Renderer& renderer, const FrameContext& context) {
         vk::vkCmdDraw(commandBuffer, kGridLineCount * 2, 1, 0, 0);
     }
 
-    if (!transparentDraws.empty()) {
+    if (!transparentDraws.empty() && !oit) {
         vk::vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     renderer.m_meshPipelineLayout, 0, 1,
                                     &renderer.m_sceneSets[frameIndex], 0, nullptr);
@@ -773,6 +857,10 @@ void ScenePass::RecordOverlay(Renderer& renderer, const FrameContext& context) {
         }
     }
     vk::vkCmdEndRenderPass(commandBuffer);
+
+    if (oit) {
+        RecordOit(renderer, context);
+    }
 }
 
 } // namespace vke

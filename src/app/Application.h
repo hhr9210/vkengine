@@ -20,6 +20,8 @@ struct AppOptions {
     bool rayTracing = false;
     // 启动时启用屏幕空间全局光照（SSGI）。
     bool ssgi = false;
+    // 启动时启用加权混合 OIT（需要 1x 采样，会同步关闭 MSAA）。
+    bool oit = false;
     // 启动时启用 NPR 屏幕空间描边。
     bool outline = false;
     // 卡通色阶数（0 表示使用默认值）。

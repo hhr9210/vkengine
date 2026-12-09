@@ -67,6 +67,7 @@
     X(vkBeginCommandBuffer)                 \
     X(vkEndCommandBuffer)                   \
     X(vkCmdBeginRenderPass)                 \
+    X(vkCmdNextSubpass)                     \
     X(vkCmdEndRenderPass)                   \
     X(vkCmdBindPipeline)                    \
     X(vkCmdSetViewport)                     \

@@ -24,6 +24,8 @@ int main(int argc, char** argv) {
             options.rayTracing = true;
         } else if (std::strcmp(argv[i], "--ssgi") == 0) {
             options.ssgi = true;
+        } else if (std::strcmp(argv[i], "--oit") == 0) {
+            options.oit = true;
         } else if (std::strcmp(argv[i], "--outline") == 0) {
             options.outline = true;
         } else if (std::strcmp(argv[i], "--toon-bands") == 0 && i + 1 < argc) {
@@ -35,7 +37,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--capture") == 0 && i + 1 < argc) {
             options.capturePath = argv[++i];
         } else if (std::strcmp(argv[i], "--help") == 0) {
-            std::printf("用法: vkengine [--frames N] [--model PATH] [--scene PATH] [--env PATH] [--capture PATH] [--validation] [--deferred] [--ssgi] [--outline] [--toon-bands N] [--rt] [--rt-mode N]\n"
+            std::printf("用法: vkengine [--frames N] [--model PATH] [--scene PATH] [--env PATH] [--capture PATH] [--validation] [--deferred] [--oit] [--ssgi] [--outline] [--toon-bands N] [--rt] [--rt-mode N]\n"
                         "  --frames N    渲染 N 帧后自动退出（0 表示不限制）\n"
                         "  --model PATH  启动时加载模型（gltf/glb/obj/fbx）\n"
                         "  --scene PATH  启动时加载场景文件（模型变化时异步加载）\n"
@@ -43,6 +45,7 @@ int main(int argc, char** argv) {
                         "  --capture PATH 在第 30 帧保存画面（PPM，用于回归对比）\n"
                         "  --validation  启用 Vulkan 校验层（需要已安装 Vulkan SDK）\n"
                         "  --deferred    启动时启用混合延迟渲染\n"
+                        "  --oit         启动时启用加权混合 OIT（自动关闭 MSAA）\n"
                         "  --ssgi        启动时启用屏幕空间全局光照\n"
                         "  --outline     启动时启用 NPR 屏幕空间描边\n"
                         "  --toon-bands N 卡通着色色阶数\n"

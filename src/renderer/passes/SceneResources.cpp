@@ -99,6 +99,58 @@ bool Renderer::CreateSceneResources() {
         VKE_VK_CHECK(
             vk::vkCreateFramebuffer(m_context.Device(), &createInfo, nullptr, &m_scenePass.res.sceneFramebuffers[i]));
     }
+
+    // OIT 附件：仅 1x 采样时可创建（MSAA 深度与单采样附件不兼容）。
+    m_scenePass.res.oitAccumImages.clear();
+    m_scenePass.res.oitAccumMemories.clear();
+    m_scenePass.res.oitAccumViews.clear();
+    m_scenePass.res.oitRevealImages.clear();
+    m_scenePass.res.oitRevealMemories.clear();
+    m_scenePass.res.oitRevealViews.clear();
+    m_scenePass.res.oitFramebuffers.clear();
+    if (!msaa) {
+        m_scenePass.res.oitAccumImages.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+        m_scenePass.res.oitAccumMemories.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+        m_scenePass.res.oitAccumViews.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+        m_scenePass.res.oitRevealImages.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+        m_scenePass.res.oitRevealMemories.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+        m_scenePass.res.oitRevealViews.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+        m_scenePass.res.oitFramebuffers.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+        for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+            const VkImageUsageFlags oitUsage =
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+            if (!CreateImage(extent.width, extent.height, kHdrFormat, oitUsage,
+                             VK_SAMPLE_COUNT_1_BIT, 1, m_scenePass.res.oitAccumImages[i],
+                             m_scenePass.res.oitAccumMemories[i]) ||
+                !CreateImage(extent.width, extent.height, kHdrFormat, oitUsage,
+                             VK_SAMPLE_COUNT_1_BIT, 1, m_scenePass.res.oitRevealImages[i],
+                             m_scenePass.res.oitRevealMemories[i])) {
+                return false;
+            }
+            m_scenePass.res.oitAccumViews[i] = CreateImageView(
+                m_scenePass.res.oitAccumImages[i], kHdrFormat, VK_IMAGE_ASPECT_COLOR_BIT);
+            m_scenePass.res.oitRevealViews[i] = CreateImageView(
+                m_scenePass.res.oitRevealImages[i], kHdrFormat, VK_IMAGE_ASPECT_COLOR_BIT);
+            if (m_scenePass.res.oitAccumViews[i] == VK_NULL_HANDLE ||
+                m_scenePass.res.oitRevealViews[i] == VK_NULL_HANDLE) {
+                return false;
+            }
+
+            VkImageView oitAttachments[4] = {m_scenePass.res.oitAccumViews[i],
+                                             m_scenePass.res.oitRevealViews[i],
+                                             m_scenePass.res.hdrResolveViews[i],
+                                             m_scenePass.res.depthViews[i]};
+            VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            fbInfo.renderPass = m_oitRenderPass;
+            fbInfo.attachmentCount = 4;
+            fbInfo.pAttachments = oitAttachments;
+            fbInfo.width = extent.width;
+            fbInfo.height = extent.height;
+            fbInfo.layers = 1;
+            VKE_VK_CHECK(vk::vkCreateFramebuffer(m_context.Device(), &fbInfo, nullptr,
+                                                 &m_scenePass.res.oitFramebuffers[i]));
+        }
+    }
     return true;
 }
 
@@ -113,6 +165,36 @@ void Renderer::DestroySceneResources() {
         }
     }
     m_scenePass.res.sceneFramebuffers.clear();
+
+    for (VkFramebuffer framebuffer : m_scenePass.res.oitFramebuffers) {
+        if (framebuffer != VK_NULL_HANDLE) {
+            vk::vkDestroyFramebuffer(device, framebuffer, nullptr);
+        }
+    }
+    m_scenePass.res.oitFramebuffers.clear();
+    for (size_t i = 0; i < m_scenePass.res.oitAccumViews.size(); ++i) {
+        gpu::DestroyGpuImage(device, m_scenePass.res.oitAccumViews[i],
+                             m_scenePass.res.oitAccumImages[i],
+                             m_scenePass.res.oitAccumMemories[i]);
+    }
+    m_scenePass.res.oitAccumImages.clear();
+    m_scenePass.res.oitAccumMemories.clear();
+    m_scenePass.res.oitAccumViews.clear();
+    for (size_t i = 0; i < m_scenePass.res.oitRevealViews.size(); ++i) {
+        gpu::DestroyGpuImage(device, m_scenePass.res.oitRevealViews[i],
+                             m_scenePass.res.oitRevealImages[i],
+                             m_scenePass.res.oitRevealMemories[i]);
+    }
+    m_scenePass.res.oitRevealImages.clear();
+    m_scenePass.res.oitRevealMemories.clear();
+    m_scenePass.res.oitRevealViews.clear();
+
+    // OIT 输入附件描述符池依赖这些视图，一并释放（描述符集随池销毁）。
+    if (m_oitPool != VK_NULL_HANDLE) {
+        vk::vkDestroyDescriptorPool(device, m_oitPool, nullptr);
+        m_oitPool = VK_NULL_HANDLE;
+    }
+    m_oitInputSets.clear();
 
     for (size_t i = 0; i < m_scenePass.res.hdrColorViews.size(); ++i) {
         gpu::DestroyGpuImage(device, m_scenePass.res.hdrColorViews[i],
@@ -142,6 +224,62 @@ void Renderer::DestroySceneResources() {
     m_scenePass.res.depthViews.clear();
 
     gpu::DestroyGpuTexture(device, m_scenePass.res.dummyDepthTexture);
+}
+
+// OIT 输入附件描述符：每帧槽一份，引用当前累积 / 透射率纹理（随 resize 重建）。
+bool Renderer::CreateOitDescriptors() {
+    VkDevice device = m_context.Device();
+    if (m_oitPool != VK_NULL_HANDLE) {
+        vk::vkDestroyDescriptorPool(device, m_oitPool, nullptr);
+        m_oitPool = VK_NULL_HANDLE;
+    }
+    m_oitInputSets.clear();
+    // MSAA 或描述符布局未就绪时不启用 OIT。
+    if (m_oitSetLayout == VK_NULL_HANDLE ||
+        m_scenePass.res.oitAccumViews.size() < kMaxFramesInFlight) {
+        return true;
+    }
+
+    VkDescriptorPoolSize poolSize{};
+    poolSize.type = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+    poolSize.descriptorCount = kMaxFramesInFlight * 2;
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = kMaxFramesInFlight;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &poolSize;
+    if (vk::vkCreateDescriptorPool(device, &poolInfo, nullptr, &m_oitPool) != VK_SUCCESS) {
+        return false;
+    }
+
+    std::vector<VkDescriptorSetLayout> layouts(kMaxFramesInFlight, m_oitSetLayout);
+    m_oitInputSets.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+    VkDescriptorSetAllocateInfo allocateInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocateInfo.descriptorPool = m_oitPool;
+    allocateInfo.descriptorSetCount = kMaxFramesInFlight;
+    allocateInfo.pSetLayouts = layouts.data();
+    if (vk::vkAllocateDescriptorSets(device, &allocateInfo, m_oitInputSets.data()) != VK_SUCCESS) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+        VkDescriptorImageInfo infos[2]{};
+        infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        infos[0].imageView = m_scenePass.res.oitAccumViews[i];
+        infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        infos[1].imageView = m_scenePass.res.oitRevealViews[i];
+
+        VkWriteDescriptorSet writes[2]{};
+        for (uint32_t b = 0; b < 2; ++b) {
+            writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[b].dstSet = m_oitInputSets[i];
+            writes[b].dstBinding = b;
+            writes[b].descriptorCount = 1;
+            writes[b].descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+            writes[b].pImageInfo = &infos[b];
+        }
+        vk::vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    }
+    return true;
 }
 
 // 遮挡剔除资源：固定宽度 320 的低分辨率深度目标，高度按视口宽高比换算。
