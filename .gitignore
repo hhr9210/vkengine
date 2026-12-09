@@ -1,5 +1,7 @@
 # 构建产物
 build/
+# 着色器编译产物（构建时由 glslang 生成）
+assets/shaders/*.spv
 
 # 运行时缓存 / 日志 / 编辑器布局
 **/.vke_cache/
@@ -17,4 +19,16 @@ third_party/assimp/tools/
 third_party/assimp/doc/
 third_party/assimp/fuzz/
 third_party/assimp/packaging/
+third_party/assimp/port/
 third_party/glm.zip
+
+# GLM 中与构建无关的文档 / 测试
+third_party/glm/doc/
+third_party/glm/test/
+third_party/glm/util/
+third_party/glm/.github/
+
+# Vulkan-Headers 中与构建无关的注册表与 CI
+third_party/Vulkan-Headers/registry/
+third_party/Vulkan-Headers/.github/
+third_party/Vulkan-Headers/tests/
