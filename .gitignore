@@ -28,9 +28,8 @@ third_party/glm/test/
 third_party/glm/util/
 third_party/glm/.github/
 
-# glslang 只保留可直接运行的编译器本体（lib 为源码构建产物，无需入库）
-tools/glslang/lib/
-tools/glslang.zip
+# glslang 编译器不入库（安装 Vulkan SDK 提供 glslangValidator，或本地自备到该目录）
+tools/glslang/
 
 # Vulkan-Headers 中与构建无关的注册表与 CI
 third_party/Vulkan-Headers/registry/

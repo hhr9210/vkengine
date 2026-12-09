@@ -89,9 +89,14 @@ add_executable(vkengine
 )
 
 # ---- 着色器编译：纳入构建图，按源文件时间戳增量编译 ----
+# 仓库不携带编译产物：优先使用系统中由 Vulkan SDK 提供的 glslangValidator。
 set(SHADER_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders")
 set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders")
-set(GLSLANG_EXECUTABLE "${CMAKE_CURRENT_SOURCE_DIR}/tools/glslang/bin/glslang.exe")
+find_program(GLSLANG_EXECUTABLE NAMES glslangValidator glslang)
+if (NOT GLSLANG_EXECUTABLE)
+    # 本地开发便利：允许自行放置 tools/glslang/bin/glslang.exe（该目录不入库）。
+    set(GLSLANG_EXECUTABLE "${CMAKE_CURRENT_SOURCE_DIR}/tools/glslang/bin/glslang.exe")
+endif ()
 file(MAKE_DIRECTORY "${SHADER_OUTPUT_DIR}")
 if (EXISTS "${GLSLANG_EXECUTABLE}")
     file(GLOB SHADER_SOURCES CONFIGURE_DEPENDS
@@ -132,7 +137,7 @@ if (EXISTS "${GLSLANG_EXECUTABLE}")
     add_custom_target(shaders ALL DEPENDS ${SHADER_OUTPUTS})
     add_dependencies(vkengine shaders)
 else ()
-    message(WARNING "未找到 tools/glslang/bin/glslang.exe，跳过着色器编译（将复用 assets/shaders 中的现有产物）")
+    message(WARNING "未找到 glslangValidator/glslang，跳过着色器编译（安装 Vulkan SDK，或自行放置 tools/glslang/bin/glslang.exe）")
 endif ()
 
 target_include_directories(vkengine PRIVATE src "${VULKAN_HEADERS_INCLUDE}" "${GLM_INCLUDE}"

@@ -2,7 +2,7 @@
 
 一个 C++17 / Vulkan 实时渲染引擎，包含前向与混合延迟两条渲染路径、完整的 PBR/IBL 光照栈、实验性光追预览，以及基于 ImGui 的场景编辑器。
 
-依赖全部随仓库提供（Vulkan-Headers、GLM、Assimp、ImGui、stb、cgltf、ImGuizmo、glslang），无需单独安装 Vulkan SDK。
+运行时依赖全部以源码形式随仓库提供（Vulkan-Headers、GLM、Assimp、ImGui、stb、cgltf、ImGuizmo）；着色器编译需要 glslang（见「构建」一节），仓库不提交任何二进制产物。
 
 ## 特性
 
@@ -46,7 +46,7 @@ vkengine/
 ├─ tests/
 │  ├─ baseline/             截图回归基线
 │  └─ compare_capture.ps1   PPM 对比脚本（带容差）
-├─ tools/glslang/           随仓库的着色器编译器
+├─ tools/glslang/           着色器编译器（本地自备，不入库）
 ├─ third_party/             Assimp / GLM / Vulkan-Headers / ImGui / stb / cgltf / ImGuizmo
 ├─ CMakeLists.txt
 └─ build.bat                一键配置并构建
@@ -56,7 +56,7 @@ vkengine/
 
 ## 构建
 
-要求：Windows 10/11、Visual Studio 2019+（MSVC）、CMake ≥ 3.20、Ninja、支持 Vulkan 的显卡驱动。
+要求：Windows 10/11、Visual Studio 2019+（MSVC）、CMake ≥ 3.20、Ninja、支持 Vulkan 的显卡驱动，以及 `glslangValidator`（安装 Vulkan SDK 即自带，或在 `tools/glslang/bin/glslang.exe` 自备一份）。
 
 ```powershell
 .\build.bat
@@ -95,4 +95,5 @@ powershell -ExecutionPolicy Bypass -File tests\compare_capture.ps1 `
 ## 仓库说明
 
 - `build/`、运行时缓存 `.vke_cache/`、日志与编辑器布局文件不入库。
-- 第三方库仅保留构建必需的文件（例如 GLM 的文档/测试、Vulkan-Headers 的 registry、Assimp 的测试模型与 port 已排除）；克隆后仍可直接构建。
+- 仓库只提交源码：构建产物（`build/`、`assets/shaders/*.spv`）与 glslang 可执行文件均不入库。
+- 第三方库仅保留构建必需的文件（例如 GLM 的文档/测试、Vulkan-Headers 的 registry、Assimp 的测试模型与 port 已排除）；克隆后配合 Vulkan SDK 即可构建。
