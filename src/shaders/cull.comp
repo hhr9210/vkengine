@@ -1,0 +1,96 @@
+#version 450
+
+// GPU 实例剔除：三阶段共用一次管线绑定。
+// 阶段 0：统计每个合批组（网格+材质）的可见实例数；
+// 阶段 1：单线程前缀和，把组计数转换为输出实例缓冲基址，并写间接绘制命令；
+// 阶段 2：再次做可见性测试，把模型矩阵压缩写入输出缓冲。
+// 输出区从 misc.x 开始，避免覆盖 CPU 路径写入的透明实例矩阵。
+
+layout(local_size_x = 64) in;
+
+struct GpuInstance {
+    mat4 model;
+    vec4 sphere; // xyz 世界包围球心，w 半径
+    uvec4 info;  // x 合批组索引
+};
+
+struct DrawIndexedIndirect {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    uint vertexOffset;
+    uint firstInstance;
+};
+
+layout(set = 0, binding = 0) readonly buffer InstanceInput {
+    GpuInstance instances[];
+} inputInstances;
+
+layout(set = 0, binding = 1) writeonly buffer InstanceOutput {
+    mat4 models[];
+} outputInstances;
+
+layout(set = 0, binding = 2) buffer GroupCounters {
+    uint counters[];
+} groupCounters;
+
+layout(set = 0, binding = 3) buffer IndirectCommands {
+    DrawIndexedIndirect commands[];
+} indirect;
+
+layout(push_constant) uniform CullPush {
+    vec4 planes[6];
+    // x 实例总数, y 组数, z 1=启用视锥剔除, w 阶段（0 统计 / 1 前缀和 / 2 写回）
+    uvec4 counts;
+    // x 输出实例基址
+    uvec4 misc;
+} pc;
+
+bool SphereVisible(vec4 sphere) {
+    for (int i = 0; i < 6; ++i) {
+        if (dot(pc.planes[i], vec4(sphere.xyz, 1.0)) < -sphere.w) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void main() {
+    const uint phase = pc.counts.w;
+
+    // 前缀和阶段只需要一个线程顺序扫描（组数通常只有几十个）。
+    if (phase == 1u) {
+        if (gl_GlobalInvocationID.x != 0u) {
+            return;
+        }
+        uint offset = pc.misc.x;
+        const uint groupCount = pc.counts.y;
+        for (uint g = 0u; g < groupCount; ++g) {
+            const uint count = groupCounters.counters[g];
+            indirect.commands[g].instanceCount = count;
+            indirect.commands[g].firstInstance = offset;
+            // 计数器复用为写回游标。
+            groupCounters.counters[g] = offset;
+            offset += count;
+        }
+        return;
+    }
+
+    const uint index = gl_GlobalInvocationID.x;
+    if (index >= pc.counts.x) {
+        return;
+    }
+
+    const GpuInstance instance = inputInstances.instances[index];
+    if (pc.counts.z != 0u && !SphereVisible(instance.sphere)) {
+        return;
+    }
+
+    const uint group = instance.info.x;
+    if (phase == 0u) {
+        atomicAdd(groupCounters.counters[group], 1u);
+    } else {
+        const uint slot = atomicAdd(groupCounters.counters[group], 1u);
+        outputInstances.models[slot] = instance.model;
+    }
+}

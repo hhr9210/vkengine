@@ -1,0 +1,88 @@
+#version 450
+
+// Clustered 光照：每个线程负责一个视图空间簇，把点光/聚光的影响范围与簇 AABB 求交，
+// 写出每簇的光源数量与索引。原先由 CPU 每帧遍历 kMaxLights × kClusterCount。
+
+layout(local_size_x = 64) in;
+
+struct GpuLight {
+    vec4 positionRange;  // xyz 位置, w 半径
+    vec4 colorIntensity; // rgb*强度, w 类型（1 点光 / 2 聚光）
+    vec4 directionCos;   // xyz 方向, w 外锥余弦
+    vec4 params;         // x 内锥余弦, y 阴影层, z 面数, w 保留
+};
+
+layout(set = 0, binding = 0) readonly buffer Lights {
+    GpuLight lights[];
+} lightBuffer;
+
+layout(set = 0, binding = 1) writeonly buffer ClusterCounts {
+    uint counts[];
+} clusterCounts;
+
+layout(set = 0, binding = 2) writeonly buffer ClusterIndices {
+    uint lightIndices[];
+} clusterIndices;
+
+layout(push_constant) uniform ClusterPush {
+    mat4 view;
+    vec4 clusterParams; // x near, y far, z tanHalfFov, w aspect
+    ivec4 lightInfo;    // x 参与分配的光源数量
+} pc;
+
+const uint kClusterX = 16u;
+const uint kClusterY = 9u;
+const uint kClusterZ = 24u;
+const uint kMaxLightsPerCluster = 32u;
+
+void main() {
+    const uint cluster = gl_GlobalInvocationID.x;
+    const uint clusterTotal = kClusterX * kClusterY * kClusterZ;
+    if (cluster >= clusterTotal) {
+        return;
+    }
+
+    const uint ix = cluster % kClusterX;
+    const uint iy = (cluster / kClusterX) % kClusterY;
+    const uint iz = cluster / (kClusterX * kClusterY);
+
+    const float nearZ = pc.clusterParams.x;
+    const float farZ = pc.clusterParams.y;
+    const float tanHalfFov = pc.clusterParams.z;
+    const float aspect = pc.clusterParams.w;
+
+    // 与 CPU 版本一致：深度按对数划分，xy 取该切片远端平面覆盖整段视锥。
+    const float logRange = log(farZ / nearZ);
+    const float zNear = nearZ * exp(logRange * float(iz) / float(kClusterZ));
+    const float zFar = nearZ * exp(logRange * float(iz + 1u) / float(kClusterZ));
+    const float halfHeight = zFar * tanHalfFov;
+    const float halfWidth = halfHeight * aspect;
+    const float y0 = -halfHeight + 2.0 * halfHeight * float(iy) / float(kClusterY);
+    const float y1 = -halfHeight + 2.0 * halfHeight * float(iy + 1u) / float(kClusterY);
+    const float x0 = -halfWidth + 2.0 * halfWidth * float(ix) / float(kClusterX);
+    const float x1 = -halfWidth + 2.0 * halfWidth * float(ix + 1u) / float(kClusterX);
+
+    // 视图空间相机朝 -Z，近平面为 -zNear、远平面为 -zFar。
+    const vec3 aabbMin = vec3(x0, y0, -zFar);
+    const vec3 aabbMax = vec3(x1, y1, -zNear);
+
+    uint count = 0u;
+    const int lightCount = pc.lightInfo.x;
+    for (int i = 0; i < lightCount; ++i) {
+        const vec4 positionRange = lightBuffer.lights[i].positionRange;
+        const vec3 center = (pc.view * vec4(positionRange.xyz, 1.0)).xyz;
+        const float radius = max(positionRange.w, 0.01);
+        // 球与 AABB 的保守相交测试：最近点距离小于半径即视为影响该簇。
+        const vec3 closest = clamp(center, aabbMin, aabbMax);
+        const vec3 delta = center - closest;
+        if (dot(delta, delta) > radius * radius) {
+            continue;
+        }
+        if (count >= kMaxLightsPerCluster) {
+            break;
+        }
+        clusterIndices.lightIndices[cluster * kMaxLightsPerCluster + count] = uint(i);
+        ++count;
+    }
+    clusterCounts.counts[cluster] = count;
+}

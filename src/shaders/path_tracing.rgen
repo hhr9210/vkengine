@@ -1,0 +1,150 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+
+// 路径追踪：每帧每像素 1 条样本，余弦半球弹射若干次，
+// 结果与上一帧累积图像混合（渐进式降噪）。
+layout(push_constant) uniform PushConstants {
+    mat4 inverseViewProjection;
+    vec4 cameraPosition;
+    vec4 params;  // x 时间, y near, z far
+    vec4 params2; // x 已累积样本数, y 最大弹射次数
+} pc;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
+layout(set = 0, binding = 1, rgba8) uniform image2D outputImage;
+layout(set = 0, binding = 3) uniform sampler2D previousImage;
+
+struct Payload {
+    vec3 albedo;
+    float hitT;
+    vec3 normal;
+    float hit;
+};
+
+layout(location = 0) rayPayloadEXT Payload payload;
+
+// ---------- 随机数（PCG hash） ----------
+uint gSeed;
+
+uint pcgHash(uint value) {
+    const uint state = value * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float randf() {
+    gSeed = pcgHash(gSeed);
+    return float(gSeed) * (1.0 / 4294967295.0);
+}
+
+vec2 rand2() {
+    return vec2(randf(), randf());
+}
+
+// ---------- 天空与采样 ----------
+vec3 skyColor(vec3 direction) {
+    const float t = clamp(direction.y * 0.5 + 0.5, 0.0, 1.0);
+    const vec3 horizon = vec3(0.12, 0.16, 0.24);
+    const vec3 zenith = vec3(0.40, 0.60, 1.00);
+    return mix(horizon, zenith, t);
+}
+
+// 余弦权重半球采样，返回法线局部坐标系下的世界方向。
+vec3 cosineHemisphere(vec3 normal) {
+    const float r1 = randf();
+    const float r2 = randf();
+    const float phi = 6.2831853 * r1;
+    const float sinTheta = sqrt(r2);
+    const float cosTheta = sqrt(max(0.0, 1.0 - r2));
+
+    const vec3 up = abs(normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    const vec3 tangent = normalize(cross(up, normal));
+    const vec3 bitangent = cross(normal, tangent);
+    return normalize(tangent * (cos(phi) * sinTheta) + bitangent * (sin(phi) * sinTheta) +
+                     normal * cosTheta);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+    const vec2 size = vec2(gl_LaunchSizeEXT.xy);
+
+    // 使用随机像素抖动，配合逐帧累积实现抗锯齿。
+    gSeed = pcgHash(uint(pixel.x) + uint(pixel.y) * 1973u +
+                    uint(pc.params2.x) * 9277u + 0x9E3779B9u);
+    const vec2 jitter = rand2();
+    const vec2 uv = (vec2(pixel) + jitter) / size;
+    const vec2 ndc = uv * 2.0 - 1.0;
+
+    const vec4 farH = pc.inverseViewProjection * vec4(ndc, 1.0, 1.0);
+    const vec3 target = farH.xyz / farH.w;
+
+    vec3 rayOrigin = pc.cameraPosition.xyz;
+    vec3 rayDirection = normalize(target - rayOrigin);
+
+    const vec3 sunDirection = normalize(vec3(0.45, 1.0, 0.35));
+    const vec3 sunColor = vec3(2.4, 2.0, 1.55);
+
+    vec3 radiance = vec3(0.0);
+    vec3 throughput = vec3(1.0);
+    const int maxBounces = max(1, int(pc.params2.y));
+
+    for (int bounce = 0; bounce < maxBounces; ++bounce) {
+        payload.albedo = vec3(0.0);
+        payload.hitT = -1.0;
+        payload.normal = vec3(0.0, 1.0, 0.0);
+        payload.hit = 0.0;
+        traceRayEXT(tlas, gl_RayFlagsOpaqueEXT, 0xFF, 0, 0, 0, rayOrigin, 0.01, rayDirection,
+                    1000.0, 0);
+
+        if (payload.hit < 0.5) {
+            radiance += throughput * skyColor(rayDirection);
+            break;
+        }
+
+        const vec3 hitPoint = rayOrigin + rayDirection * payload.hitT;
+        const vec3 normal = payload.normal;
+        const vec3 albedo = payload.albedo;
+
+        // 太阳直接光照 + 一次阴影射线。
+        const float nDotL = max(dot(normal, sunDirection), 0.0);
+        if (nDotL > 0.0) {
+            payload.albedo = vec3(0.0);
+            payload.hitT = -1.0;
+            payload.normal = vec3(0.0, 1.0, 0.0);
+            payload.hit = 0.0;
+            traceRayEXT(tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01, 0,
+                        0, 0, hitPoint + normal * 0.002, 0.0, sunDirection, 500.0, 0);
+            if (payload.hit < 0.5) {
+                radiance += throughput * albedo * sunColor * nDotL;
+            }
+        }
+
+        throughput *= albedo;
+
+        // 轻微的大气环境光，避免完全黑暗的背面。
+        radiance += throughput * vec3(0.02, 0.03, 0.05);
+
+        // 俄罗斯轮盘赌：吞吐量很小时提前结束，减少浪费。
+        const float maxComponent = max(throughput.r, max(throughput.g, throughput.b));
+        if (maxComponent < 0.02) {
+            break;
+        }
+
+        rayOrigin = hitPoint + normal * 0.002;
+        rayDirection = cosineHemisphere(normal);
+    }
+
+    // 先做色调映射，再与历史结果做渐进平均（显示空间累积）。
+    vec3 mapped = max(radiance, vec3(0.0));
+    mapped = mapped / (mapped + vec3(1.0));
+    mapped = pow(mapped, vec3(1.0 / 2.2));
+
+    const float previousSamples = pc.params2.x;
+    vec3 result = mapped;
+    if (previousSamples >= 0.5) {
+        const vec3 history = texelFetch(previousImage, pixel, 0).rgb;
+        result = mix(history, mapped, 1.0 / (previousSamples + 1.0));
+    }
+
+    imageStore(outputImage, pixel, vec4(result, 1.0));
+}

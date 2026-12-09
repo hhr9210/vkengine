@@ -1,0 +1,20 @@
+# 构建产物
+build/
+
+# 运行时缓存 / 日志 / 编辑器布局
+**/.vke_cache/
+debug.log
+*.ini
+
+# 截图临时输出（保留回归基线）
+*.ppm
+!tests/baseline/deferred.ppm
+
+# Assimp 中与构建无关的目录（测试模型、样例、文档等）
+third_party/assimp/test/
+third_party/assimp/samples/
+third_party/assimp/tools/
+third_party/assimp/doc/
+third_party/assimp/fuzz/
+third_party/assimp/packaging/
+third_party/glm.zip

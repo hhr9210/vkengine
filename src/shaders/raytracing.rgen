@@ -1,0 +1,35 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+
+// 每帧的相机参数：逆视图投影矩阵 + 相机位置。
+layout(push_constant) uniform PushConstants {
+    mat4 inverseViewProjection;
+    vec4 cameraPosition;
+    vec4 params; // x 时间, y near, z far
+} pc;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
+layout(set = 0, binding = 1, rgba8) uniform image2D outputImage;
+layout(location = 0) rayPayloadEXT vec4 payload;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+    const vec2 size = vec2(gl_LaunchSizeEXT.xy);
+    const vec2 uv = (vec2(pixel) + vec2(0.5)) / size;
+    const vec2 ndc = uv * 2.0 - 1.0;
+
+    const vec4 farH = pc.inverseViewProjection * vec4(ndc, 1.0, 1.0);
+    const vec3 target = farH.xyz / farH.w;
+    const vec3 origin = pc.cameraPosition.xyz;
+    const vec3 direction = normalize(target - origin);
+
+    payload = vec4(0.0);
+    traceRayEXT(tlas, gl_RayFlagsOpaqueEXT, 0xFF, 0, 0, 0, origin, 0.01, direction,
+                10000.0, 0);
+
+    // 简单的 Reinhard 色调映射 + gamma，直接输出可显示的 LDR 颜色。
+    vec3 color = max(payload.rgb, vec3(0.0));
+    color = color / (color + vec3(1.0));
+    color = pow(color, vec3(1.0 / 2.2));
+    imageStore(outputImage, pixel, vec4(color, 1.0));
+}
