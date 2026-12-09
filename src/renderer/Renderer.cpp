@@ -124,6 +124,9 @@ bool Renderer::Init(Window& window, const std::filesystem::path& assetDir, bool 
     m_viewportExtent = {std::max(16u, m_width), std::max(16u, m_height)};
     m_pendingViewportExtent = m_viewportExtent;
 
+    // 管线缓存要在任何管线创建之前就绪。
+    CreatePipelineCache();
+
     if (!CreateCommandPool()) {
         return false;
     }
@@ -177,7 +180,7 @@ bool Renderer::Init(Window& window, const std::filesystem::path& assetDir, bool 
     // 光追预览管线：着色器、SBT 与描述符，失败时保持光栅渲染。
     if (m_context.Capabilities().rayTracingPipelineEnabled &&
         m_rayTracingPass.Init(m_context.Device(), m_context.PhysicalDevice(), m_memoryProperties,
-                              m_assetDir / "shaders")) {
+                              m_assetDir / "shaders", m_pipelineCache)) {
         if (m_rayTracingPass.CreateOutputs(m_viewportExtent)) {
             m_asDirty = true; // 首帧重建时同步网格地址表
         }
@@ -285,6 +288,62 @@ VkSampleCountFlagBits Renderer::ChooseSampleCount(bool enableMsaa) const {
 
 
 
+
+bool Renderer::CreatePipelineCache() {
+    m_pipelineCachePath = m_assetDir / ".vke_cache" / "pipeline.cache";
+    std::vector<char> initialData;
+    std::ifstream file(m_pipelineCachePath, std::ios::binary | std::ios::ate);
+    if (file) {
+        const std::streamsize size = file.tellg();
+        if (size > 0) {
+            initialData.resize(static_cast<size_t>(size));
+            file.seekg(0, std::ios::beg);
+            if (!file.read(initialData.data(), size)) {
+                initialData.clear();
+            }
+        }
+    }
+
+    VkPipelineCacheCreateInfo createInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    createInfo.initialDataSize = initialData.size();
+    createInfo.pInitialData = initialData.empty() ? nullptr : initialData.data();
+    if (vk::vkCreatePipelineCache(m_context.Device(), &createInfo, nullptr, &m_pipelineCache) !=
+        VK_SUCCESS) {
+        m_pipelineCache = VK_NULL_HANDLE;
+        VKE_LOG("管线缓存创建失败，本次运行不使用缓存");
+        return false;
+    }
+    if (!initialData.empty()) {
+        VKE_LOG("管线缓存已加载: %zu KB", initialData.size() / 1024);
+    }
+    return true;
+}
+
+void Renderer::SavePipelineCache() {
+    if (m_pipelineCache == VK_NULL_HANDLE || m_pipelineCachePath.empty()) {
+        return;
+    }
+    size_t size = 0;
+    if (vk::vkGetPipelineCacheData(m_context.Device(), m_pipelineCache, &size, nullptr) !=
+            VK_SUCCESS ||
+        size == 0) {
+        return;
+    }
+    std::vector<char> data(size);
+    if (vk::vkGetPipelineCacheData(m_context.Device(), m_pipelineCache, &size, data.data()) !=
+        VK_SUCCESS) {
+        return;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(m_pipelineCachePath.parent_path(), error);
+    std::ofstream out(m_pipelineCachePath, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        VKE_LOG("管线缓存写入失败: %s", m_pipelineCachePath.string().c_str());
+        return;
+    }
+    out.write(data.data(), static_cast<std::streamsize>(size));
+    VKE_LOG("管线缓存已保存: %zu KB", size / 1024);
+}
 
 bool Renderer::CreateSceneDescriptors() {
     {
@@ -1606,7 +1665,13 @@ void Renderer::Shutdown() {
     DestroyVirtualTextureResources();
     DestroyGpuDrivenResources();
     DestroyClusterComputeResources();
+    // 先落盘缓存，再销毁管线；缓存文件可供下次启动复用。
+    SavePipelineCache();
     DestroyPipelines();
+    if (device != VK_NULL_HANDLE && m_pipelineCache != VK_NULL_HANDLE) {
+        vk::vkDestroyPipelineCache(device, m_pipelineCache, nullptr);
+        m_pipelineCache = VK_NULL_HANDLE;
+    }
     DestroyMeshes();
     DestroyMaterials();
     DestroyBindlessMaterialResources();

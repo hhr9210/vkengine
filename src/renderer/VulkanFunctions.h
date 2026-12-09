@@ -57,6 +57,9 @@
     X(vkCreateGraphicsPipelines)            \
     X(vkCreateComputePipelines)             \
     X(vkDestroyPipeline)                    \
+    X(vkCreatePipelineCache)                \
+    X(vkDestroyPipelineCache)               \
+    X(vkGetPipelineCacheData)               \
     X(vkCreateCommandPool)                  \
     X(vkDestroyCommandPool)                 \
     X(vkAllocateCommandBuffers)             \

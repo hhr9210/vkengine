@@ -56,7 +56,7 @@ public:
 
     bool Init(VkDevice device, VkPhysicalDevice physicalDevice,
               const VkPhysicalDeviceMemoryProperties& memoryProperties,
-              const std::filesystem::path& shaderDir);
+              const std::filesystem::path& shaderDir, VkPipelineCache pipelineCache);
     void Shutdown();
 
     bool Enabled() const { return m_enabled; }
@@ -103,6 +103,8 @@ private:
     void DestroyDescriptorResources();
 
     VkDevice m_device = VK_NULL_HANDLE;
+    // 与主渲染器共享的管线缓存（可能为空）。
+    VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties m_memoryProperties{};
     std::filesystem::path m_shaderDir;

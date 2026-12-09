@@ -715,6 +715,9 @@ private:
     bool CreateDescriptorSetLayouts();
     bool CreatePipelineLayouts();
     bool CreatePipelines();
+    // 管线缓存：首次运行后落盘，后续启动复用驱动编译结果，减少首帧卡顿。
+    bool CreatePipelineCache();
+    void SavePipelineCache();
     bool CreateSamplers();
     bool LoadModel();
     // 解析模型（优先命中导入缓存），不触碰 GPU，可在后台线程执行。
@@ -943,6 +946,9 @@ private:
 
     // 管线
     VkPipeline m_meshPipeline = VK_NULL_HANDLE;
+    // 跨会话复用的管线缓存（磁盘位于 .vke_cache/pipeline.cache）。
+    VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
+    std::filesystem::path m_pipelineCachePath;
     VkPipeline m_meshDoubleSidedPipeline = VK_NULL_HANDLE;
     VkPipeline m_transparentPipeline = VK_NULL_HANDLE;
     VkPipeline m_wireframePipeline = VK_NULL_HANDLE;

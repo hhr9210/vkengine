@@ -52,11 +52,12 @@ VkShaderModule CreateShaderModule(VkDevice device, const std::vector<char>& code
 
 bool RayTracingPass::Init(VkDevice device, VkPhysicalDevice physicalDevice,
                           const VkPhysicalDeviceMemoryProperties& memoryProperties,
-                          const std::filesystem::path& shaderDir) {
+                          const std::filesystem::path& shaderDir, VkPipelineCache pipelineCache) {
     m_device = device;
     m_physicalDevice = physicalDevice;
     m_memoryProperties = memoryProperties;
     m_shaderDir = shaderDir;
+    m_pipelineCache = pipelineCache;
 
     if (device == VK_NULL_HANDLE || vk::vkCreateRayTracingPipelinesKHR == nullptr ||
         vk::vkGetRayTracingShaderGroupHandlesKHR == nullptr || vk::vkCmdTraceRaysKHR == nullptr ||
@@ -256,7 +257,7 @@ bool RayTracingPass::CreatePipeline(PipelineState& state, const char* rgenName,
     pipelineInfo.layout = m_layout;
 
     const VkResult result = vk::vkCreateRayTracingPipelinesKHR(
-        m_device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &state.pipeline);
+        m_device, VK_NULL_HANDLE, m_pipelineCache, 1, &pipelineInfo, nullptr, &state.pipeline);
 
     for (VkShaderModule module : modules) {
         vk::vkDestroyShaderModule(m_device, module, nullptr);

@@ -577,7 +577,7 @@ bool Renderer::CreateGraphicsPipeline(const char* vertexShader, const char* frag
     pipelineInfo.renderPass = renderPass;
     pipelineInfo.subpass = 0;
 
-    const VkResult result = vk::vkCreateGraphicsPipelines(m_context.Device(), VK_NULL_HANDLE, 1,
+    const VkResult result = vk::vkCreateGraphicsPipelines(m_context.Device(), m_pipelineCache, 1,
                                                           &pipelineInfo, nullptr, outPipeline);
 
     vk::vkDestroyShaderModule(m_context.Device(), vertexModule, nullptr);
@@ -871,7 +871,7 @@ bool Renderer::CreateDecalPipeline() {
     pipelineInfo.renderPass = m_decalRenderPass;
     pipelineInfo.subpass = 0;
 
-    const VkResult result = vk::vkCreateGraphicsPipelines(m_context.Device(), VK_NULL_HANDLE, 1,
+    const VkResult result = vk::vkCreateGraphicsPipelines(m_context.Device(), m_pipelineCache, 1,
                                                           &pipelineInfo, nullptr, &m_decalPipeline);
     vk::vkDestroyShaderModule(m_context.Device(), vertexModule, nullptr);
     vk::vkDestroyShaderModule(m_context.Device(), fragmentModule, nullptr);
@@ -1152,7 +1152,7 @@ bool Renderer::CreateClusterPipeline() {
     createInfo.stage = stage;
     createInfo.layout = m_clusterPipelineLayout;
 
-    const VkResult result = vk::vkCreateComputePipelines(m_context.Device(), VK_NULL_HANDLE, 1,
+    const VkResult result = vk::vkCreateComputePipelines(m_context.Device(), m_pipelineCache, 1,
                                                          &createInfo, nullptr, &m_clusterPipeline);
     vk::vkDestroyShaderModule(m_context.Device(), module, nullptr);
     if (result != VK_SUCCESS) {
@@ -1194,7 +1194,7 @@ bool Renderer::CreateGpuCullPipeline() {
     createInfo.stage = stage;
     createInfo.layout = m_cullPipelineLayout;
 
-    const VkResult result = vk::vkCreateComputePipelines(m_context.Device(), VK_NULL_HANDLE, 1,
+    const VkResult result = vk::vkCreateComputePipelines(m_context.Device(), m_pipelineCache, 1,
                                                          &createInfo, nullptr, &m_cullPipeline);
     vk::vkDestroyShaderModule(m_context.Device(), module, nullptr);
     if (result != VK_SUCCESS) {
